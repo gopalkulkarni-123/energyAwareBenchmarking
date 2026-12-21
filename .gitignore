@@ -1,0 +1,10 @@
+results/
+*.log
+*.out
+*.err
+*.ncu-rep
+*.nsys-rep
+nohup.out
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
