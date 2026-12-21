@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Summarize the maximum-concurrency test (active requests per engine step).
 
-usage: python3 concurrency_summary.py [results/concurrency] [--out-len 1024]
+usage: python3 workload/concurrencySumary.py [results/concurrency] [--out-len 1024]
 
 Reads, for every batch size N in the folder:
   bsN.log         vLLM's KV-cache line ("GPU KV cache size: X tokens,

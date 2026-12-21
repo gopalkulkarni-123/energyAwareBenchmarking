@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Energy tables and plots from decode_metrics.csv (decode_pareto/extract.py).
+"""Energy tables and plots from decode_metrics.csv (step3Energy/extractMetrics.py).
 
-usage: python3 energy_tables.py [results/dvfs/decode_metrics.csv] [--out results/dvfs]
+usage: python3 step3Energy/energyTables.py [results/dvfs/decode_metrics.csv] [--out results/dvfs]
 
 Writes:
   energy_table.csv     one row per batch size and setting, with step time and

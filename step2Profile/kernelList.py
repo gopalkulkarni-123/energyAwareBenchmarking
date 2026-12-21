@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """List every kernel launch in one profiled decode step (ncu raw CSV, base units).
 
-usage: python3 kernel_list.py results/roofline/csv/ncu_bs1.csv [--layers 36] [--seq 80]
+usage: python3 step2Profile/kernelList.py results/roofline/csv/ncu_bs1.csv [--layers 36] [--seq 80]
 
 Prints:
   1. per unique kernel: group, launches, launches per layer, time, bytes, FLOPs

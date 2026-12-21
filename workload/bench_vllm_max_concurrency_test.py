@@ -15,12 +15,12 @@ It does three things:
 It also runs standalone; you just get no power data that way.
 
 Examples:
-  python bench_vllm.py --model Qwen/Qwen3-4B --bs 1  --in-len 1024 --out-len 1024
-  python bench_vllm.py --model Qwen/Qwen3-4B --bs 32 --in-len 4096 --out-len 256
+  python workload/bench_vllm.py --model Qwen/Qwen3-4B --bs 1  --in-len 1024 --out-len 1024
+  python workload/bench_vllm.py --model Qwen/Qwen3-4B --bs 32 --in-len 4096 --out-len 256
 
 Together with dvfs_probe:
-  sudo python dvfs_probe.py sweep \
-       --workload "python bench_vllm.py --model Qwen/Qwen3-4B --bs 32 --in-len 4096 --out-len 256" \
+  sudo python step3Energy/dvfs_probe.py sweep \
+       --workload "python workload/bench_vllm.py --model Qwen/Qwen3-4B --bs 32 --in-len 4096 --out-len 256" \
        --reps 3 --out qwen_bs32.csv
 
 Concurrency and clock-stepping test version (decode-window method only):

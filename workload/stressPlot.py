@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Stress test plot: decode throughput and time per token against batch size.
 
-usage: python3 stress_plot.py [results/stress] [--knee 128] [--out results/stress]
+usage: python3 workload/stressPlot.py [results/stress] [--knee 128] [--out results/stress]
 
 Reads every bs*.log in the folder (WORKLOAD_JSON line and vLLM's
 "Maximum concurrency ... : N x" line). Two panels, same x axis:

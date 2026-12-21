@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-extract.py -- turn dvfs_probe sweep CSVs into a tidy per-configuration table
+extractMetrics.py -- turn dvfs_probe sweep CSVs into a tidy per-configuration table
 of decode-phase metrics.
 
 Decode is not measured directly: bench_vllm.py runs a prefill-only window and
