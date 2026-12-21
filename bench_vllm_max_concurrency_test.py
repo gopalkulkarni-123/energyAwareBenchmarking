@@ -22,6 +22,11 @@ Together with dvfs_probe:
   sudo python dvfs_probe.py sweep \
        --workload "python bench_vllm.py --model Qwen/Qwen3-4B --bs 32 --in-len 4096 --out-len 256" \
        --reps 3 --out qwen_bs32.csv
+
+Concurrency and clock-stepping test version (decode-window method only):
+  - counts the requests served at every engine step -> active_bs<N>.csv
+  - with --clock-steps, changes the SM clock lock during decode and measures
+    each clock (clockStepper.py) -> clock_steps_bs<N>.csv
 """
 
 import argparse
@@ -31,7 +36,6 @@ import random
 import sys
 import time
 import torch
-
 
 def mark(name):
     print(f"MARK {name} {time.time():.6f}", flush=True)
@@ -70,25 +74,40 @@ def run_decode_window(llm, args, prompts, ver, t_load, chunk_warn):
         # by vLLM, so it is not used.
         eng.add_request(rid, p, sp)
     n_step, prof_end = 0, None
+
+    # Clock stepping: change the SM clock lock during decode (only with --clock-steps)
+    cs = None
+    if args.clock_steps:
+        from clockStepper import ClockStepper
+        cs = ClockStepper(args.clock_steps, args.bs, args.in_len,
+                          per_clock=args.steps_per_clock, skip=args.settle_steps)
+
     active = []
-    while eng.has_unfinished_requests():
-        if args.profile_at and n_step == args.profile_at:
-            torch.cuda.synchronize()
-            torch.cuda.profiler.start()
-            prof_end = n_step + args.profile_steps
-        outs = eng.step()
-        n_step += 1
-        active.append(sum(1 for o in outs if o.outputs and len(o.outputs[0].token_ids) > 0))
-        if prof_end is not None and n_step == prof_end:
-            torch.cuda.synchronize()
-            torch.cuda.profiler.stop()
-            prof_end = None
-        now = time.time()
-        for o in outs:
-            if o.request_id in times:
-                n_new = sum(len(c.token_ids) for c in o.outputs)
-                times[o.request_id].extend([now] * n_new)
-    
+    try:
+        while eng.has_unfinished_requests():
+            if args.profile_at and n_step == args.profile_at:
+                torch.cuda.synchronize()
+                torch.cuda.profiler.start()
+                prof_end = n_step + args.profile_steps
+            outs = eng.step()
+            n_step += 1
+            # requests that got a new token in this step
+            active.append(sum(1 for o in outs if o.outputs and len(o.outputs[0].token_ids) > 0))
+            if cs:
+                cs.on_step(n_step, active[-1])
+            if prof_end is not None and n_step == prof_end:
+                torch.cuda.synchronize()
+                torch.cuda.profiler.stop()
+                prof_end = None
+            now = time.time()
+            for o in outs:
+                if o.request_id in times:
+                    n_new = sum(len(c.token_ids) for c in o.outputs)
+                    times[o.request_id].extend([now] * n_new)
+    finally:
+        if cs:
+            cs.finish()          # resets the clocks, also on an error or Ctrl-C
+
     import csv as _csv
     with open(f"active_bs{args.bs}.csv", "w", newline="") as _f:
         _w = _csv.writer(_f); _w.writerow(["step", "active"])
@@ -142,6 +161,10 @@ def run_decode_window(llm, args, prompts, ver, t_load, chunk_warn):
         max_tokens_per_arrival=multi,
     )
     info["decode_tok_per_s"] = round(args.bs * steps / window, 2)
+    if args.clock_steps:
+        info["note_clock_steps"] = ("the SM clock was changed during decode; "
+                                    "step_ms and decode_tok_per_s mix several clocks, "
+                                    "use clock_steps_bs<N>.csv instead")
     if multi > 1:
         info["note"] = ("some steps delivered several tokens at once; the step "
                         "count is right, but step_ms is an average")
@@ -191,6 +214,13 @@ def main():
                     help="decode-window: switch the CUDA profiler on at this engine step (0 = off)")
     ap.add_argument("--profile-steps", type=int, default=3,
                     help="decode-window: number of engine steps to profile")
+    ap.add_argument("--clock-steps", default=None,
+                    help="decode-window: comma list of SM clocks (MHz) to step through "
+                         "during decode, e.g. 510,570,630. Needs clockStepper.py and sudo")
+    ap.add_argument("--steps-per-clock", type=int, default=50,
+                    help="decode-window: engine steps measured at each clock")
+    ap.add_argument("--settle-steps", type=int, default=10,
+                    help="decode-window: engine steps skipped after each clock change")
     ap.add_argument("--no-custom-ar", action="store_true",
                     help="disable vLLM's custom all-reduce, so NCCL is used")
     ap.add_argument("--max-model-len", type=int, default=None)
@@ -203,6 +233,10 @@ def main():
                     help="quiet time between windows so the power curve settles and "
                          "windows do not bleed into each other")
     args = ap.parse_args()
+
+    if args.clock_steps and args.method != "decode-window":
+        print("error: --clock-steps only works with --method decode-window", file=sys.stderr)
+        sys.exit(1)
 
     from vllm import LLM, SamplingParams
     try:

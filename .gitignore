@@ -1,0 +1,5 @@
+results/roofline/reports/
+results/roofline/clocks/
+results/clock_sweep/
+results/dvfs/
+__pycache__/
