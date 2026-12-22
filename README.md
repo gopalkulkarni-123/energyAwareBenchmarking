@@ -98,15 +98,60 @@ comments (137.4 GFLOP for the matrix multiply, 49.8 MB read by the GEMV,
 536.9 MB read and written by the copy):
 
 ```bash
-ncu --profile-from-start off --csv --page raw --print-units base \
+ncu --profile-from-start off --cache-control none \
+    --metrics gpu__time_duration.sum,dram__bytes_read.sum,dram__bytes_write.sum,sm__ops_path_tensor_src_bf16_dst_fp32.sum,sm__sass_thread_inst_executed_op_ffma_pred_on.sum \
     python3 step2Profile/ncu_calib.py
 ```
 
 Then profile one decode step at three clock locks (on the A100: 510, 810 and
-1,410 MHz) for each batch size. Export each report as a raw CSV in base units, named
-`ncu_bs<B>_f<F>.csv`, into `results/roofline/clocks/csv/`.
+1,410 MHz) for each batch size. The script records 11 counters per kernel: time,
+HBM bytes read and written, tensor-core and other FLOPs, and the actual SM clock.
 
-> TODO (Gopal): exact `ncu` and `workload/bench_vllm.py` command used for the profiles.
+```bash
+mkdir -p results/roofline/clocks/{reports,csv,logs}
+METRICS=gpu__time_duration.sum,dram__bytes_read.sum,dram__bytes_write.sum,\
+sm__ops_path_tensor_src_bf16_dst_fp32.sum,\
+sm__sass_thread_inst_executed_op_fadd_pred_on.sum,sm__sass_thread_inst_executed_op_fmul_pred_on.sum,\
+sm__sass_thread_inst_executed_op_ffma_pred_on.sum,sm__sass_thread_inst_executed_op_hadd_pred_on.sum,\
+sm__sass_thread_inst_executed_op_hmul_pred_on.sum,sm__sass_thread_inst_executed_op_hfma_pred_on.sum,\
+gpc__cycles_elapsed.avg.per_second
+
+for B in 1 64; do
+  for F in 510 810 1410; do
+    sudo nvidia-smi -i 0 -lgc $F,$F
+    ncu --profile-from-start off --cache-control none --clock-control none \
+        --metrics $METRICS -o results/roofline/clocks/reports/ncu_bs${B}_f${F} \
+        python3 workload/bench_vllm.py --model Qwen/Qwen3-4B --bs $B --in-len 1024 \
+        --out-len 520 --method decode-window --gpu-mem-util 0.35 \
+        --profile-at 512 --profile-steps 1 \
+        2>&1 | tee results/roofline/clocks/logs/ncu_bs${B}_f${F}.log
+  done
+done
+sudo nvidia-smi -i 0 -rgc
+```
+
+Why these settings:
+
+- `--clock-control none`: by default `ncu` fixes the SM clock itself, which would
+  override the clock lock set by `nvidia-smi -lgc`.
+- `--profile-at 512`: engine step 0 is the prefill, so step 512 is decode step 512.
+  Each request then holds 1,024 prompt tokens and 512 generated tokens, a context of
+  about 1,536 tokens. This is where the measurement window of the energy runs (step 3)
+  starts, so the profiled step time matches the energy runs. Attention time grows with
+  context, so a different step would give a different step time.
+- `--out-len 520`: all requests are still running at step 512, and the run stops soon after.
+- `--gpu-mem-util 0.35`: a smaller KV pool than in the energy runs (0.90). On the A100
+  it still holds about 141,000 tokens, enough for every request at B = 64 without
+  preemption, so the profiled step is the same as in the energy runs.
+
+Export each report as a raw CSV in base units:
+
+```bash
+for r in results/roofline/clocks/reports/*.ncu-rep; do
+  n=$(basename $r .ncu-rep)
+  ncu --import $r --csv --page raw --print-units base > results/roofline/clocks/csv/$n.csv
+done
+```
 
 ```bash
 python3 step2Profile/clockCompare.py results/roofline/clocks/csv --out results/roofline/clocks
@@ -132,16 +177,24 @@ generates 512 and 1,024 tokens per request in two windows. Their difference cove
 decode tokens 513 to 1,024 only, so prefill cancels.
 
 ```bash
+mkdir -p results/dvfs/{csv,logs}
 for B in 1 16 32 64; do
   python3 step3Energy/dvfs_probe.py sweep --gpu 0 --reps 5 \
     --caps 150,225,300 --clocks 510,610,710,810,1010,1210,1410 \
     --workload "env CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=0 \
-      python3 workload/bench_vllm.py --model Qwen/Qwen3-4B --bs $B --in-len 1024 \
-      --out-len 512 --method double-len --warmup 1" \
-    --out results/dvfs/csv/dvfs2_bs${B}_seq1024.csv
+      HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 VLLM_USE_FLASHINFER_SAMPLER=0 \
+      python3 workload/bench_vllm.py --bs $B --in-len 1024 --out-len 512 \
+      --method double-len --warmup 1" \
+    --out results/dvfs/csv/dvfs2_bs${B}_seq1024.csv \
+    2>&1 | tee results/dvfs/logs/dvfs2_bs${B}.log
 done
 SRC=results/dvfs/csv python3 step3Energy/extractMetrics.py
 ```
+
+This is the command used for the A100 data. `bench_vllm.py` loads `Qwen/Qwen3-4B` by
+default and uses 90% of GPU memory. `HF_HUB_OFFLINE` and `TRANSFORMERS_OFFLINE` are
+for nodes without internet access (the model must already be in the Hugging Face cache).
+`VLLM_USE_FLASHINFER_SAMPLER=0` makes vLLM use its own sampler instead of FlashInfer's.
 
 `extractMetrics.py` writes `decode_metrics.csv` in the current folder.
 `energyTables.py` turns it into tables of energy per token against the clock.
@@ -190,5 +243,8 @@ them after step 1.
   training clocks in `model/fitModel.py`, change `TRAIN` in `paper/paperFigs.py` too.
 - `workload/bench_vllm.py` uses 90% of GPU memory by default (`--gpu-mem-util 0.90`),
   which sets the size of the KV cache.
+- The `ncu` profiles (step 2) ran without `VLLM_USE_FLASHINFER_SAMPLER=0`, the energy
+  runs (step 3) with it. Decoding is greedy, so the token is picked by argmax and
+  the FlashInfer sampler is not called: the A100 profiles contain no FlashInfer kernels. The setting does not change the results.
 - Results depend on the vLLM version. The A100 data was measured with vLLM 0.31.0 and
   CUDA graphs. Eager mode changes the share of step time that scales with 1/f.
